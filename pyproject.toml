@@ -1,0 +1,20 @@
+[project]
+name = "wnba-scouting"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "bbuckets5", email = "bristevens13.bs@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "pandas>=3.1.2",
+    "requests>=2.34.2",
+]
+
+[project.scripts]
+wnba-scouting = "wnba_scouting:main"
+
+[build-system]
+requires = ["uv_build>=0.12.19,<0.13.0"]
+build-backend = "uv_build"

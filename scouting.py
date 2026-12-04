@@ -1,0 +1,371 @@
+"""
+WNBA Scouting Report — team analysis from box score data
+Run from the wnba-scouting folder:
+    uv run python scouting.py NY
+"""
+import sys
+import pandas as pd
+
+DATA_FILE = "wnba_training_data_bdl.csv"
+SEASON = 2026
+WNBA_GAME_MINUTES = 40
+
+
+# ============================================================
+# DATA LOADING
+# ============================================================
+# Games that don't count in the official standings
+EXCLUDED_GAME_IDS = {
+    "401857321",  # 2026 Commissioner's Cup final (NY vs LV, June 30)
+}
+
+
+def load_player_games(season=SEASON, include_playoffs=False):
+    """One row per player per game, for one season."""
+    df = pd.read_csv(DATA_FILE, low_memory=False)
+    df = df[df["SEASON"] == season]
+    if not include_playoffs:
+        df = df[df["POSTSEASON"] != True]
+    df = df[~df["GAME_ID"].astype(str).isin(EXCLUDED_GAME_IDS)]
+    return df
+
+
+def add_starter_flags(players):
+    """Mark who started each game.
+    Uses ESPN's real starter info. For the few games where ESPN's box score
+    is missing it, falls back to that team's top 5 in minutes for that game."""
+    p = players.copy()
+    p["IS_STARTER"] = p["STARTER"].astype(str).str.lower() == "true"
+
+    # Did this team-game have any real starter info?
+    has_flag = p.groupby(["GAME_ID", "TEAM"])["IS_STARTER"].transform("sum") > 0
+
+    # Fallback: top 5 in minutes for that team in that game
+    minutes_rank = p.groupby(["GAME_ID", "TEAM"])["MIN"].rank(ascending=False, method="first")
+    p.loc[~has_flag, "IS_STARTER"] = minutes_rank[~has_flag] <= 5
+    return p
+
+
+def build_team_games(players):
+    """One row per team per game, with the opponent's totals attached."""
+    stat_cols = ["PTS", "FGM", "FGA", "FG3M", "FG3A", "FTM", "FTA",
+                 "OREB", "DREB", "REB", "AST", "TOV", "STL", "BLK", "PF", "MIN"]
+
+    # 1. Add up all players on each team, in each game
+    team = (
+        players.groupby(["GAME_ID", "GAME_DATE", "TEAM", "HOME_AWAY"], as_index=False)[stat_cols]
+        .sum()
+    )
+
+    # 2. Attach the opponent's totals (same game, other team)
+    opp = team.rename(columns={c: f"OPP_{c}" for c in stat_cols + ["TEAM", "HOME_AWAY"]})
+    games = team.merge(opp.drop(columns=["GAME_DATE"]), on="GAME_ID")
+    games = games[games["TEAM"] != games["OPP_TEAM"]].copy()
+
+    # 3. Estimate possessions (average of both teams' estimates)
+    team_poss = games["FGA"] - games["OREB"] + games["TOV"] + 0.44 * games["FTA"]
+    opp_poss = games["OPP_FGA"] - games["OPP_OREB"] + games["OPP_TOV"] + 0.44 * games["OPP_FTA"]
+    games["POSS"] = (team_poss + opp_poss) / 2
+
+    # Game length in minutes (5 players on the floor, so team minutes / 5)
+    games["GAME_MIN"] = games["MIN"] / 5
+    games["WIN"] = (games["PTS"] > games["OPP_PTS"]).astype(int)
+    games["GAME_DATE"] = pd.to_datetime(games["GAME_DATE"])
+    return games.sort_values("GAME_DATE")
+
+
+# ============================================================
+# SECTION 1: TEAM SNAPSHOT
+# ============================================================
+def team_season_summary(games):
+    """Season totals and ratings for every team, so we can compare and rank."""
+    agg = games.groupby("TEAM").agg(
+        GP=("GAME_ID", "count"),
+        W=("WIN", "sum"),
+        PTS=("PTS", "sum"),
+        OPP_PTS=("OPP_PTS", "sum"),
+        POSS=("POSS", "sum"),
+        GAME_MIN=("GAME_MIN", "sum"),
+    )
+    agg["L"] = agg["GP"] - agg["W"]
+    agg["PPG"] = agg["PTS"] / agg["GP"]
+    agg["OPP_PPG"] = agg["OPP_PTS"] / agg["GP"]
+    agg["PACE"] = agg["POSS"] / agg["GAME_MIN"] * WNBA_GAME_MINUTES
+    agg["OFF_RTG"] = 100 * agg["PTS"] / agg["POSS"]
+    agg["DEF_RTG"] = 100 * agg["OPP_PTS"] / agg["POSS"]
+    agg["NET_RTG"] = agg["OFF_RTG"] - agg["DEF_RTG"]
+
+    # Ranks (1 = best). Lower defensive rating is better.
+    agg["OFF_RANK"] = agg["OFF_RTG"].rank(ascending=False, method="min").astype(int)
+    agg["DEF_RANK"] = agg["DEF_RTG"].rank(ascending=True, method="min").astype(int)
+    agg["NET_RANK"] = agg["NET_RTG"].rank(ascending=False, method="min").astype(int)
+    agg["PACE_RANK"] = agg["PACE"].rank(ascending=False, method="min").astype(int)
+    return agg
+
+
+def team_snapshot(team_code, games, summary):
+    row = summary.loc[team_code]
+    n = len(summary)
+    league = {
+        "PACE": summary["PACE"].mean(),
+        "OFF_RTG": summary["OFF_RTG"].mean(),
+        "DEF_RTG": summary["DEF_RTG"].mean(),
+    }
+    last10 = games[games["TEAM"] == team_code].tail(10)
+
+    return {
+        "team": team_code,
+        "record": f"{int(row['W'])}-{int(row['L'])}",
+        "last10": f"{int(last10['WIN'].sum())}-{int(len(last10) - last10['WIN'].sum())}",
+        "ppg": round(row["PPG"], 1),
+        "opp_ppg": round(row["OPP_PPG"], 1),
+        "pace": (round(row["PACE"], 1), int(row["PACE_RANK"]), round(league["PACE"], 1)),
+        "off_rtg": (round(row["OFF_RTG"], 1), int(row["OFF_RANK"]), round(league["OFF_RTG"], 1)),
+        "def_rtg": (round(row["DEF_RTG"], 1), int(row["DEF_RANK"]), round(league["DEF_RTG"], 1)),
+        "net_rtg": (round(row["NET_RTG"], 1), int(row["NET_RANK"])),
+        "teams_in_league": n,
+    }
+
+
+def print_snapshot(s):
+    n = s["teams_in_league"]
+    print(f"\n=== TEAM SNAPSHOT: {s['team']} ({SEASON} regular season) ===")
+    print(f"Record: {s['record']}   Last 10: {s['last10']}")
+    print(f"Points per game: {s['ppg']}   Allowed: {s['opp_ppg']}")
+    print(f"Pace:       {s['pace'][0]}  (rank {s['pace'][1]} of {n}, league avg {s['pace'][2]})")
+    print(f"Off rating: {s['off_rtg'][0]}  (rank {s['off_rtg'][1]} of {n}, league avg {s['off_rtg'][2]})")
+    print(f"Def rating: {s['def_rtg'][0]}  (rank {s['def_rtg'][1]} of {n}, league avg {s['def_rtg'][2]})")
+    print(f"Net rating: {s['net_rtg'][0]}  (rank {s['net_rtg'][1]} of {n})")
+
+
+# ============================================================
+# SECTION 2: FOUR FACTORS + SHOOTING PROFILE
+# ============================================================
+def four_factors_table(games):
+    """Season four factors (offense + defense) and shooting profile for every team."""
+    t = games.groupby("TEAM")[[
+        "FGM", "FGA", "FG3M", "FG3A", "FTM", "FTA", "OREB", "DREB", "TOV",
+        "OPP_FGM", "OPP_FGA", "OPP_FG3M", "OPP_FG3A", "OPP_FTM", "OPP_FTA",
+        "OPP_OREB", "OPP_DREB", "OPP_TOV",
+    ]].sum()
+
+    f = pd.DataFrame(index=t.index)
+
+    # Offense
+    f["EFG"] = (t["FGM"] + 0.5 * t["FG3M"]) / t["FGA"]
+    f["TOV_PCT"] = t["TOV"] / (t["FGA"] + 0.44 * t["FTA"] + t["TOV"])
+    f["ORB_PCT"] = t["OREB"] / (t["OREB"] + t["OPP_DREB"])
+    f["FT_RATE"] = t["FTM"] / t["FGA"]
+
+    # Defense (what they allow)
+    f["OPP_EFG"] = (t["OPP_FGM"] + 0.5 * t["OPP_FG3M"]) / t["OPP_FGA"]
+    f["OPP_TOV_PCT"] = t["OPP_TOV"] / (t["OPP_FGA"] + 0.44 * t["OPP_FTA"] + t["OPP_TOV"])
+    f["DRB_PCT"] = t["DREB"] / (t["DREB"] + t["OPP_OREB"])
+    f["OPP_FT_RATE"] = t["OPP_FTM"] / t["OPP_FGA"]
+
+    # Shooting profile
+    f["THREE_RATE"] = t["FG3A"] / t["FGA"]   # share of shots that are 3s
+    f["THREE_PCT"] = t["FG3M"] / t["FG3A"]
+    f["FT_PCT"] = t["FTM"] / t["FTA"]
+
+    # Ranks (1 = best for that team)
+    higher_is_better = ["EFG", "ORB_PCT", "FT_RATE", "OPP_TOV_PCT", "DRB_PCT", "THREE_PCT", "FT_PCT"]
+    lower_is_better = ["TOV_PCT", "OPP_EFG", "OPP_FT_RATE"]
+    for col in higher_is_better:
+        f[f"{col}_RANK"] = f[col].rank(ascending=False, method="min").astype(int)
+    for col in lower_is_better:
+        f[f"{col}_RANK"] = f[col].rank(ascending=True, method="min").astype(int)
+    # THREE_RATE is a style, not good/bad: rank 1 = shoots the most 3s
+    f["THREE_RATE_RANK"] = f["THREE_RATE"].rank(ascending=False, method="min").astype(int)
+    return f
+
+
+def print_four_factors(team_code, f):
+    row = f.loc[team_code]
+    n = len(f)
+    avg = f.mean(numeric_only=True)
+
+    def line(label, col):
+        print(f"  {label:<26} {row[col]*100:5.1f}%  (rank {int(row[col + '_RANK']):>2} of {n}, league avg {avg[col]*100:.1f}%)")
+
+    print(f"\n=== FOUR FACTORS: {team_code} ===")
+    print("Offense")
+    line("Shooting (eFG%)", "EFG")
+    line("Turnover rate", "TOV_PCT")
+    line("Offensive rebounding", "ORB_PCT")
+    line("Free throw rate", "FT_RATE")
+    print("Defense (what they allow)")
+    line("Opponent shooting (eFG%)", "OPP_EFG")
+    line("Forced turnover rate", "OPP_TOV_PCT")
+    line("Defensive rebounding", "DRB_PCT")
+    line("Opponent free throw rate", "OPP_FT_RATE")
+
+    print(f"\n=== SHOOTING PROFILE: {team_code} ===")
+    line("Share of shots that are 3s", "THREE_RATE")
+    line("3-point %", "THREE_PCT")
+    line("Free throw %", "FT_PCT")
+
+
+# ============================================================
+# SECTION 3: ROTATION + BENCH (uses real starters)
+# ============================================================
+def player_season_table(team_code, players):
+    """Season averages for every player who played for this team."""
+    p = players[(players["TEAM"] == team_code) & (players["MIN"] > 0)]
+    agg = p.groupby("PLAYER").agg(
+        POS=("POSITION", "first"),
+        GP=("GAME_ID", "nunique"),
+        GS=("IS_STARTER", "sum"),
+        MIN=("MIN", "sum"),
+        PTS=("PTS", "sum"),
+        REB=("REB", "sum"),
+        AST=("AST", "sum"),
+    )
+    agg["MPG"] = agg["MIN"] / agg["GP"]
+    agg["PPG"] = agg["PTS"] / agg["GP"]
+    agg["RPG"] = agg["REB"] / agg["GP"]
+    agg["APG"] = agg["AST"] / agg["GP"]
+    agg["MIN_SHARE"] = agg["MIN"] / agg["MIN"].sum()
+    return agg.sort_values("MIN", ascending=False)
+
+
+def bench_share_by_team(players):
+    """Share of each team's points scored by players who didn't start that game."""
+    played = players[players["MIN"] > 0]
+    pts = played.groupby(["TEAM", "IS_STARTER"])["PTS"].sum().unstack(fill_value=0)
+    return pts[False] / (pts[False] + pts[True])
+
+
+def print_rotation(team_code, players):
+    t = player_season_table(team_code, players)
+    shares = bench_share_by_team(players)
+    rank = int(shares.rank(ascending=False, method="min")[team_code])
+
+    print(f"\n=== ROTATION: {team_code} (top 10 by total minutes) ===")
+    print(f"  {'Player':<24}{'Pos':<5}{'GP':>4}{'GS':>4}{'MPG':>7}{'PPG':>7}{'RPG':>7}{'APG':>7}{'Min%':>7}")
+    for name, r in t.head(10).iterrows():
+        print(f"  {name:<24}{str(r['POS']):<5}{int(r['GP']):>4}{int(r['GS']):>4}{r['MPG']:>7.1f}{r['PPG']:>7.1f}"
+              f"{r['RPG']:>7.1f}{r['APG']:>7.1f}{r['MIN_SHARE']*100:>6.1f}%")
+
+    print(f"\n  Bench scoring (players who didn't start that game): {shares[team_code]*100:.1f}% of points "
+          f"(rank {rank} of {len(shares)}, league avg {shares.mean()*100:.1f}%)")
+
+
+# ============================================================
+# SECTION 4: KEY PLAYERS, HOT/COLD, AVAILABILITY
+# ============================================================
+HOT_COLD_THRESHOLD = 0.15   # 15% above/below recent level
+
+
+def key_players_form(team_code, players, min_mpg=15, min_games=10, min_recent=3):
+    """Last-10 vs season averages, plus hot/cold (last 3 vs last 10).
+    Only includes regulars who are ACTIVE now:
+      - at least min_games games for this team, averaging min_mpg+ minutes
+      - played in at least min_recent of the team's last 10 games"""
+    p = players[(players["TEAM"] == team_code) & (players["MIN"] > 0)].copy()
+    p["GAME_DATE"] = pd.to_datetime(p["GAME_DATE"])
+    p["PRA"] = p["PTS"] + p["REB"] + p["AST"]
+    p = p.sort_values("GAME_DATE")
+
+    # The team's 10 most recent games
+    team_rows = players[players["TEAM"] == team_code].copy()
+    team_rows["GAME_DATE"] = pd.to_datetime(team_rows["GAME_DATE"])
+    team_last10 = set(
+        team_rows.drop_duplicates("GAME_ID").sort_values("GAME_DATE")["GAME_ID"].tail(10)
+    )
+
+    season = player_season_table(team_code, players)
+    candidates = season[(season["MPG"] >= min_mpg) & (season["GP"] >= min_games)].index
+
+    rows = []
+    for name in candidates:
+        g = p[p["PLAYER"] == name]
+        recent_apps = g["GAME_ID"].isin(team_last10).sum()
+        if recent_apps < min_recent:
+            continue  # not active lately: hot/cold wouldn't mean anything
+
+        last10, last3 = g.tail(10), g.tail(3)
+        l10_pra, l3_pra = last10["PRA"].mean(), last3["PRA"].mean()
+        change = (l3_pra - l10_pra) / l10_pra if l10_pra else 0
+        status = "🔥 Hot" if change >= HOT_COLD_THRESHOLD else "❄️ Cold" if change <= -HOT_COLD_THRESHOLD else "Steady"
+        rows.append({
+            "PLAYER": name,
+            "SEASON_PPG": season.loc[name, "PPG"],
+            "L10_PTS": last10["PTS"].mean(),
+            "L10_REB": last10["REB"].mean(),
+            "L10_AST": last10["AST"].mean(),
+            "L10_MIN": last10["MIN"].mean(),
+            "L3_PRA": l3_pra,
+            "L10_PRA": l10_pra,
+            "CHANGE": change,
+            "STATUS": status,
+        })
+    return pd.DataFrame(rows)
+
+
+def availability_table(team_code, players, recent_games=10):
+    """How many games each player sat out (season and recent)."""
+    p = players[players["TEAM"] == team_code].copy()
+    p["GAME_DATE"] = pd.to_datetime(p["GAME_DATE"])
+    game_order = p.drop_duplicates("GAME_ID").sort_values("GAME_DATE")["GAME_ID"]
+    recent_ids = set(game_order.tail(recent_games))
+
+    p["SAT_OUT"] = p["MIN"] <= 0
+    p["RECENT"] = p["GAME_ID"].isin(recent_ids)
+    agg = p.groupby("PLAYER").agg(
+        GP=("SAT_OUT", lambda s: int((~s).sum())),
+        SAT_OUT=("SAT_OUT", "sum"),
+        SAT_OUT_RECENT=("SAT_OUT", lambda s: int(s[p.loc[s.index, "RECENT"]].sum())),
+    )
+    # Only show players who sat out at least one game
+    return agg[agg["SAT_OUT"] > 0].sort_values(["SAT_OUT_RECENT", "SAT_OUT"], ascending=False)
+
+
+def print_key_players(team_code, players):
+    form = key_players_form(team_code, players)
+    print(f"\n=== KEY PLAYERS: {team_code} (last 10 games, active regulars with 15+ minutes) ===")
+    if form.empty:
+        print("  No active regulars found.")
+        return
+    print(f"  {'Player':<24}{'Season PPG':>11}{'L10 PTS':>9}{'L10 REB':>9}{'L10 AST':>9}{'L10 MIN':>9}")
+    for _, r in form.iterrows():
+        print(f"  {r['PLAYER']:<24}{r['SEASON_PPG']:>11.1f}{r['L10_PTS']:>9.1f}{r['L10_REB']:>9.1f}"
+              f"{r['L10_AST']:>9.1f}{r['L10_MIN']:>9.1f}")
+
+    print(f"\n=== HOT AND COLD: {team_code} (points + rebounds + assists, last 3 vs last 10) ===")
+    for _, r in form.sort_values("CHANGE", ascending=False).iterrows():
+        print(f"  {r['PLAYER']:<24}{r['L3_PRA']:>6.1f} vs {r['L10_PRA']:>5.1f}  ({r['CHANGE']*100:+5.0f}%)  {r['STATUS']}")
+
+
+def print_availability(team_code, players):
+    a = availability_table(team_code, players)
+    print(f"\n=== AVAILABILITY: {team_code} (games sat out) ===")
+    if a.empty:
+        print("  No players sat out this season.")
+        return
+    print(f"  {'Player':<24}{'Played':>8}{'Sat out':>9}{'Last 10':>9}")
+    for name, r in a.iterrows():
+        print(f"  {name:<24}{int(r['GP']):>8}{int(r['SAT_OUT']):>9}{int(r['SAT_OUT_RECENT']):>9}")
+    print("  Note: 'sat out' means the player didn't play. The data doesn't say why (injury, rest, or coach's decision).")
+
+
+# ============================================================
+# RUN
+# ============================================================
+if __name__ == "__main__":
+    team_code = (sys.argv[1] if len(sys.argv) > 1 else "NY").upper()
+
+    players = add_starter_flags(load_player_games())
+    games = build_team_games(players)
+    summary = team_season_summary(games)
+
+    if team_code not in summary.index:
+        print(f"Unknown team '{team_code}'. Teams: {', '.join(sorted(summary.index))}")
+        sys.exit(1)
+
+    print_snapshot(team_snapshot(team_code, games, summary))
+    factors = four_factors_table(games)
+    print_four_factors(team_code, factors)
+    print_rotation(team_code, players)
+    print_key_players(team_code, players)
+    print_availability(team_code, players)
