@@ -768,3 +768,4 @@ if __name__ == "__main__":
     print_defense_by_position(team_code, players, games)
     print_steps_up(team_code, players)
     print_head_to_head(team_code, games, players, summary)
+    print_roster_check(team_code, players)
