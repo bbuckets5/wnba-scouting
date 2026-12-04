@@ -445,6 +445,60 @@ def print_defense_by_position(team_code, players, games):
     print("  Rank 1 = allows the fewest points to that group. Positions are ESPN's listed positions (G, F, C).")
 
 
+# ============================================================
+# SECTION 6: WHO STEPS UP WHEN A STARTER SITS
+# ============================================================
+def steps_up_table(team_code, players, min_out_games=3, min_teammate_games=2, top_n=3):
+    """For each main starter who missed games, how teammates' points and minutes change."""
+    p = players[players["TEAM"] == team_code].copy()
+    team_games = p["GAME_ID"].unique()
+    season = player_season_table(team_code, players)
+
+    # Main starters: started at least half of the team's games
+    starters = season[season["GS"] >= len(team_games) / 2].index
+
+    results = []
+    for star in starters:
+        played_ids = set(p[(p["PLAYER"] == star) & (p["MIN"] > 0)]["GAME_ID"])
+        out_ids = set(team_games) - played_ids
+        if len(out_ids) < min_out_games:
+            continue
+
+        teammates = p[(p["PLAYER"] != star) & (p["MIN"] > 0)]
+        with_star = teammates[teammates["GAME_ID"].isin(played_ids)]
+        without_star = teammates[teammates["GAME_ID"].isin(out_ids)]
+
+        w = with_star.groupby("PLAYER").agg(GP_W=("GAME_ID", "nunique"), PTS_W=("PTS", "mean"), MIN_W=("MIN", "mean"))
+        wo = without_star.groupby("PLAYER").agg(GP_WO=("GAME_ID", "nunique"), PTS_WO=("PTS", "mean"), MIN_WO=("MIN", "mean"))
+        both = w.join(wo, how="inner")
+        both = both[(both["GP_W"] >= min_teammate_games) & (both["GP_WO"] >= min_teammate_games)]
+        both["PTS_CHANGE"] = both["PTS_WO"] - both["PTS_W"]
+        both["MIN_CHANGE"] = both["MIN_WO"] - both["MIN_W"]
+
+        results.append({
+            "STARTER": star,
+            "GAMES_OUT": len(out_ids),
+            "TOP": both.sort_values("PTS_CHANGE", ascending=False).head(top_n),
+        })
+    return results
+
+
+def print_steps_up(team_code, players):
+    results = steps_up_table(team_code, players)
+    print(f"\n=== WHO STEPS UP WHEN A STARTER SITS: {team_code} ===")
+    if not results:
+        print("  No main starter missed 3+ games.")
+        return
+    for r in results:
+        print(f"  When {r['STARTER']} sat out ({r['GAMES_OUT']} games):")
+        if r["TOP"].empty:
+            print("    Not enough shared games to compare.")
+            continue
+        for name, t in r["TOP"].iterrows():
+            print(f"    {name:<24}{t['PTS_CHANGE']:>+6.1f} pts  {t['MIN_CHANGE']:>+6.1f} min"
+                  f"   ({t['PTS_W']:.1f} -> {t['PTS_WO']:.1f} pts, {int(t['GP_WO'])} games without)")
+    print("  Small samples: a few games can swing these numbers, so treat them as hints, not certainties.")
+
 
 # ============================================================
 # RUN
@@ -467,3 +521,4 @@ if __name__ == "__main__":
     print_key_players(team_code, players)
     print_availability(team_code, players)
     print_defense_by_position(team_code, players, games)
+    print_steps_up(team_code, players)
