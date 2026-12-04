@@ -330,22 +330,65 @@ def key_players_form(team_code, players, min_mpg=15, min_games=10, min_recent=3)
     return pd.DataFrame(rows)
 
 
-def availability_table(team_code, players, recent_games=10):
-    """How many games each player sat out (season and recent)."""
-    p = players[players["TEAM"] == team_code].copy()
-    p["GAME_DATE"] = pd.to_datetime(p["GAME_DATE"])
-    game_order = p.drop_duplicates("GAME_ID").sort_values("GAME_DATE")["GAME_ID"]
-    recent_ids = set(game_order.tail(recent_games))
+def games_missed_by_player(team_code, players):
+    """For each player on this team: the team games she was on the roster for,
+    the games she played, and the games she missed.
 
-    p["SAT_OUT"] = p["MIN"] <= 0
-    p["RECENT"] = p["GAME_ID"].isin(recent_ids)
-    agg = p.groupby("PLAYER").agg(
-        GP=("SAT_OUT", lambda s: int((~s).sum())),
-        SAT_OUT=("SAT_OUT", "sum"),
-        SAT_OUT_RECENT=("SAT_OUT", lambda s: int(s[p.loc[s.index, "RECENT"]].sum())),
-    )
-    # Only show players who sat out at least one game
-    return agg[agg["SAT_OUT"] > 0].sort_values(["SAT_OUT_RECENT", "SAT_OUT"], ascending=False)
+    Counts a game as missed even when ESPN left the player off the box score
+    entirely (common for injuries). Missed = team games - games she played.
+
+    Roster window, so trades don't count as missed games:
+      - starts at her first game listed with this team
+      - ends at the team's last game, unless she later shows up on another
+        team (traded/signed elsewhere), then it ends at her last game here"""
+    allp = players.copy()
+    allp["GAME_DATE"] = pd.to_datetime(allp["GAME_DATE"])
+    team_rows = allp[allp["TEAM"] == team_code]
+    team_games = team_rows.drop_duplicates("GAME_ID")[["GAME_ID", "GAME_DATE"]].sort_values("GAME_DATE")
+    team_last_date = team_games["GAME_DATE"].max()
+
+    result = {}
+    for name, rows in team_rows.groupby("PLAYER"):
+        start = rows["GAME_DATE"].min()
+        last_here = rows["GAME_DATE"].max()
+        moved_on = allp[(allp["PLAYER"] == name) & (allp["TEAM"] != team_code)
+                        & (allp["GAME_DATE"] > last_here)]
+        end = last_here if not moved_on.empty else team_last_date
+
+        window = team_games[(team_games["GAME_DATE"] >= start) & (team_games["GAME_DATE"] <= end)]
+        on_team = set(window["GAME_ID"])
+        played = set(rows[rows["MIN"] > 0]["GAME_ID"])
+        last_played = rows[rows["MIN"] > 0]["GAME_DATE"].max()
+        result[name] = {
+            "on_team": on_team,
+            "played": played,
+            "missed": on_team - played,
+            "last_played": last_played,
+        }
+    return result, team_games
+
+
+def availability_table(team_code, players, recent_games=10):
+    """How many games each player missed (season and recent), including games
+    where she wasn't listed in the box score at all."""
+    missed, team_games = games_missed_by_player(team_code, players)
+    recent_ids = set(team_games["GAME_ID"].tail(recent_games))
+
+    rows = []
+    for name, m in missed.items():
+        if not m["missed"]:
+            continue
+        rows.append({
+            "PLAYER": name,
+            "GP": len(m["played"]),
+            "SAT_OUT": len(m["missed"]),
+            "SAT_OUT_RECENT": len(m["missed"] & recent_ids),
+            "LAST_PLAYED": m["last_played"],
+        })
+    if not rows:
+        return pd.DataFrame()
+    agg = pd.DataFrame(rows).set_index("PLAYER")
+    return agg.sort_values(["SAT_OUT_RECENT", "SAT_OUT"], ascending=False)
 
 
 def print_key_players(team_code, players):
@@ -371,14 +414,17 @@ def print_key_players(team_code, players):
 
 def print_availability(team_code, players):
     a = availability_table(team_code, players)
-    print(f"\n=== AVAILABILITY: {team_code} (games sat out) ===")
+    print(f"\n=== AVAILABILITY: {team_code} (games missed) ===")
     if a.empty:
-        print("  No players sat out this season.")
+        print("  No players missed a game this season.")
         return
-    print(f"  {'Player':<24}{'Played':>8}{'Sat out':>9}{'Last 10':>9}")
+    print(f"  {'Player':<24}{'Played':>8}{'Missed':>8}{'Last 10':>9}{'Last played':>14}")
     for name, r in a.iterrows():
-        print(f"  {name:<24}{int(r['GP']):>8}{int(r['SAT_OUT']):>9}{int(r['SAT_OUT_RECENT']):>9}")
-    print("  Note: 'sat out' means the player didn't play. The data doesn't say why (injury, rest, or coach's decision).")
+        last = r["LAST_PLAYED"].strftime("%b %d") if pd.notna(r["LAST_PLAYED"]) else "never"
+        print(f"  {name:<24}{int(r['GP']):>8}{int(r['SAT_OUT']):>8}{int(r['SAT_OUT_RECENT']):>9}{last:>14}")
+    print("  Missed = team games she didn't play, including games she wasn't listed in the box score.")
+    print("  The data doesn't say why (injury, rest, coach's decision, or released from the team).")
+
 
 # ============================================================
 # SECTION 5: DEFENSE BY POSITION
@@ -457,10 +503,12 @@ def steps_up_table(team_code, players, min_out_games=3, min_teammate_games=2, to
     # Main starters: started at least half of the team's games
     starters = season[season["GS"] >= len(team_games) / 2].index
 
+    missed, _ = games_missed_by_player(team_code, players)
+
     results = []
     for star in starters:
-        played_ids = set(p[(p["PLAYER"] == star) & (p["MIN"] > 0)]["GAME_ID"])
-        out_ids = set(team_games) - played_ids
+        played_ids = missed[star]["played"]
+        out_ids = missed[star]["missed"]
         if len(out_ids) < min_out_games:
             continue
 
