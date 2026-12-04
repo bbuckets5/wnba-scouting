@@ -380,6 +380,71 @@ def print_availability(team_code, players):
         print(f"  {name:<24}{int(r['GP']):>8}{int(r['SAT_OUT']):>9}{int(r['SAT_OUT_RECENT']):>9}")
     print("  Note: 'sat out' means the player didn't play. The data doesn't say why (injury, rest, or coach's decision).")
 
+# ============================================================
+# SECTION 5: DEFENSE BY POSITION
+# ============================================================
+def position_group(pos):
+    """Group listed positions: G -> Guards, C -> Bigs, everything else -> Wings."""
+    pos = str(pos).upper()
+    if pos.startswith("G"):
+        return "Guards"
+    if pos.startswith("C"):
+        return "Bigs"
+    return "Wings"
+
+
+def defense_by_position_table(players, games):
+    """Points per 100 possessions each defense allows to guards, wings, and bigs."""
+    p = players[players["MIN"] > 0].copy()
+
+    # Which team was defending each player? Map OPP_TEAM_ID -> team code.
+    p["TEAM_ID_STR"] = p["TEAM_ID"].astype(str).str.replace(r"\.0$", "", regex=True)
+    p["OPP_ID_STR"] = p["OPP_TEAM_ID"].astype(str).str.replace(r"\.0$", "", regex=True)
+    id_to_team = p.drop_duplicates("TEAM_ID_STR").set_index("TEAM_ID_STR")["TEAM"]
+    p["DEFENSE"] = p["OPP_ID_STR"].map(id_to_team)
+    p = p[p["DEFENSE"].notna()]
+    p["GROUP"] = p["POSITION"].apply(position_group)
+
+    agg = (
+        p.groupby(["DEFENSE", "GROUP"])[["PTS", "FGM", "FGA", "FG3M"]]
+        .sum()
+        .reset_index()
+    )
+
+    # Possessions each team's defense faced over the season
+    poss = games.groupby("TEAM")["POSS"].sum()
+    agg["POSS"] = agg["DEFENSE"].map(poss)
+    agg["PTS_PER100"] = 100 * agg["PTS"] / agg["POSS"]
+    agg["EFG"] = (agg["FGM"] + 0.5 * agg["FG3M"]) / agg["FGA"]
+
+    # League average for each position group
+    league = agg.groupby("GROUP")[["PTS", "POSS", "FGM", "FG3M", "FGA"]].sum()
+    league_pts100 = 100 * league["PTS"] / league["POSS"]
+    league_efg = (league["FGM"] + 0.5 * league["FG3M"]) / league["FGA"]
+
+    agg["VS_LEAGUE"] = agg["PTS_PER100"] / agg["GROUP"].map(league_pts100) - 1
+    # Rank within each group: 1 = allows the fewest points (best defense)
+    agg["RANK"] = agg.groupby("GROUP")["PTS_PER100"].rank(ascending=True, method="min").astype(int)
+    return agg, league_pts100, league_efg
+
+
+def print_defense_by_position(team_code, players, games):
+    agg, league_pts100, league_efg = defense_by_position_table(players, games)
+    t = agg[agg["DEFENSE"] == team_code].set_index("GROUP")
+    n = agg["DEFENSE"].nunique()
+
+    print(f"\n=== DEFENSE BY POSITION: {team_code} (what opponents score against them) ===")
+    print(f"  {'Group':<8}{'Pts/100':>9}{'League':>9}{'vs avg':>9}{'eFG%':>8}{'Lg eFG%':>9}   Rank")
+    for group in ["Guards", "Wings", "Bigs"]:
+        if group not in t.index:
+            continue
+        r = t.loc[group]
+        print(f"  {group:<8}{r['PTS_PER100']:>9.1f}{league_pts100[group]:>9.1f}"
+              f"{r['VS_LEAGUE']*100:>+8.0f}%{r['EFG']*100:>7.1f}%{league_efg[group]*100:>8.1f}%"
+              f"   {int(r['RANK'])} of {n}")
+    print("  Rank 1 = allows the fewest points to that group. Positions are ESPN's listed positions (G, F, C).")
+
+
 
 # ============================================================
 # RUN
@@ -401,3 +466,4 @@ if __name__ == "__main__":
     print_rotation(team_code, players)
     print_key_players(team_code, players)
     print_availability(team_code, players)
+    print_defense_by_position(team_code, players, games)
