@@ -58,9 +58,11 @@ uv run python sync_wnba_data.py
 
 ## Roadmap
 
-- [ ] Defense by position (guards, wings, bigs)
-- [ ] Who steps up when a starter sits
+- [x] Defense by position (guards, wings, bigs)
+- [x] Who steps up when a starter sits
 - [ ] Head-to-head results vs the Atlanta Dream
+- [ ] Roster check: flag departures, new arrivals, and rookies with no WNBA data
+- [ ] Fix availability undercount (players left off box scores entirely)
 - [ ] Lineup analysis from play-by-play data
 - [ ] Shot selection from play-by-play data
 - [ ] Player projections using XGBoost models

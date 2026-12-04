@@ -500,6 +500,63 @@ def print_steps_up(team_code, players):
     print("  Small samples: a few games can swing these numbers, so treat them as hints, not certainties.")
 
 
+
+# ============================================================
+# SECTION 7: HEAD-TO-HEAD VS THE DREAM
+# ============================================================
+H2H_TEAM = "ATL"   # the team the report is prepared for
+
+
+def print_head_to_head(team_code, games, players, summary, vs=H2H_TEAM):
+    print(f"\n=== HEAD-TO-HEAD: {team_code} vs {vs} ({SEASON} regular season) ===")
+    if team_code == vs:
+        print(f"  This report is about {vs}, so there's no head-to-head section.")
+        return
+
+    h2h = games[(games["TEAM"] == team_code) & (games["OPP_TEAM"] == vs)].sort_values("GAME_DATE")
+    if h2h.empty:
+        print(f"  {team_code} and {vs} didn't play each other this season.")
+        return
+
+    # 1. Game-by-game results (from the scouted team's point of view)
+    wins = int(h2h["WIN"].sum())
+    print(f"  Series: {team_code} {wins}-{len(h2h) - wins}")
+    for _, g in h2h.iterrows():
+        where = "home" if g["HOME_AWAY"] == "HOME" else "away"
+        result = "W" if g["WIN"] else "L"
+        print(f"    {g['GAME_DATE'].strftime('%b %d')}  ({where})  {team_code} {int(g['PTS'])} - "
+              f"{vs} {int(g['OPP_PTS'])}   {result}")
+
+    # 2. Ratings in these games vs the season
+    off_h2h = 100 * h2h["PTS"].sum() / h2h["POSS"].sum()
+    def_h2h = 100 * h2h["OPP_PTS"].sum() / h2h["POSS"].sum()
+    season = summary.loc[team_code]
+    print(f"\n  {'':<20}{'vs ' + vs:>10}{'Season':>10}")
+    print(f"  {'Off rating':<20}{off_h2h:>10.1f}{season['OFF_RTG']:>10.1f}")
+    print(f"  {'Def rating':<20}{def_h2h:>10.1f}{season['DEF_RTG']:>10.1f}")
+
+    # 3. Players vs this opponent compared with their season scoring
+    h2h_ids = set(h2h["GAME_ID"])
+    p = players[(players["TEAM"] == team_code) & (players["MIN"] > 0)]
+    vs_games = p[p["GAME_ID"].isin(h2h_ids)]
+    vs_avg = vs_games.groupby("PLAYER").agg(GP=("GAME_ID", "nunique"), PTS=("PTS", "mean"), MIN=("MIN", "mean"))
+    vs_avg = vs_avg[vs_avg["GP"] >= 2]
+
+    season_tbl = player_season_table(team_code, players)
+    vs_avg = vs_avg.join(season_tbl[["PPG", "MPG"]], how="inner")
+    vs_avg = vs_avg[vs_avg["MPG"] >= 15]
+    vs_avg["DIFF"] = vs_avg["PTS"] - vs_avg["PPG"]
+
+    if not vs_avg.empty:
+        print(f"\n  Players vs {vs} (2+ games, 15+ minutes a game):")
+        print(f"    {'Player':<24}{'GP':>4}{'PPG vs ' + vs:>12}{'Season PPG':>12}{'Diff':>8}")
+        for name, r in vs_avg.sort_values("DIFF", ascending=False).iterrows():
+            print(f"    {name:<24}{int(r['GP']):>4}{r['PTS']:>12.1f}{r['PPG']:>12.1f}{r['DIFF']:>+8.1f}")
+
+    print(f"  Only {len(h2h)} games: useful context, not a prediction.")
+
+
+
 # ============================================================
 # RUN
 # ============================================================
@@ -522,3 +579,4 @@ if __name__ == "__main__":
     print_availability(team_code, players)
     print_defense_by_position(team_code, players, games)
     print_steps_up(team_code, players)
+    print_head_to_head(team_code, games, players, summary)
