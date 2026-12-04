@@ -259,6 +259,7 @@ HOT_COLD_THRESHOLD = 0.15   # 15% above/below recent level
 
 def key_players_form(team_code, players, min_mpg=15, min_games=10, min_recent=3):
     """Last-10 vs season averages, plus hot/cold (last 3 vs last 10).
+    Hot/cold separates 'playing better/worse' from 'playing more/less'.
     Only includes regulars who are ACTIVE now:
       - at least min_games games for this team, averaging min_mpg+ minutes
       - played in at least min_recent of the team's last 10 games"""
@@ -277,6 +278,9 @@ def key_players_form(team_code, players, min_mpg=15, min_games=10, min_recent=3)
     season = player_season_table(team_code, players)
     candidates = season[(season["MPG"] >= min_mpg) & (season["GP"] >= min_games)].index
 
+    def pct_change(new, old):
+        return (new - old) / old if old else 0
+
     rows = []
     for name in candidates:
         g = p[p["PLAYER"] == name]
@@ -285,19 +289,42 @@ def key_players_form(team_code, players, min_mpg=15, min_games=10, min_recent=3)
             continue  # not active lately: hot/cold wouldn't mean anything
 
         last10, last3 = g.tail(10), g.tail(3)
+
+        # Production (per game)
         l10_pra, l3_pra = last10["PRA"].mean(), last3["PRA"].mean()
-        change = (l3_pra - l10_pra) / l10_pra if l10_pra else 0
-        status = "🔥 Hot" if change >= HOT_COLD_THRESHOLD else "❄️ Cold" if change <= -HOT_COLD_THRESHOLD else "Steady"
+        # Minutes (per game)
+        l10_min, l3_min = last10["MIN"].mean(), last3["MIN"].mean()
+        # Production per minute (total production / total minutes)
+        l10_rate = last10["PRA"].sum() / last10["MIN"].sum()
+        l3_rate = last3["PRA"].sum() / last3["MIN"].sum()
+
+        change = pct_change(l3_pra, l10_pra)
+        min_change = pct_change(l3_min, l10_min)
+        rate_change = pct_change(l3_rate, l10_rate)
+
+        t = HOT_COLD_THRESHOLD
+        if change >= t:
+            # Producing more: is it efficiency, or just more minutes?
+            status = "⏱️ More minutes" if (min_change >= t and rate_change < t) else "🔥 Hot"
+        elif change <= -t:
+            # Producing less: is it efficiency, or just fewer minutes?
+            status = "⏱️ Fewer minutes" if (min_change <= -t and rate_change > -t) else "❄️ Cold"
+        else:
+            status = "Steady"
+
         rows.append({
             "PLAYER": name,
             "SEASON_PPG": season.loc[name, "PPG"],
             "L10_PTS": last10["PTS"].mean(),
             "L10_REB": last10["REB"].mean(),
             "L10_AST": last10["AST"].mean(),
-            "L10_MIN": last10["MIN"].mean(),
+            "L10_MIN": l10_min,
+            "L3_MIN": l3_min,
             "L3_PRA": l3_pra,
             "L10_PRA": l10_pra,
             "CHANGE": change,
+            "MIN_CHANGE": min_change,
+            "RATE_CHANGE": rate_change,
             "STATUS": status,
         })
     return pd.DataFrame(rows)
@@ -332,9 +359,14 @@ def print_key_players(team_code, players):
         print(f"  {r['PLAYER']:<24}{r['SEASON_PPG']:>11.1f}{r['L10_PTS']:>9.1f}{r['L10_REB']:>9.1f}"
               f"{r['L10_AST']:>9.1f}{r['L10_MIN']:>9.1f}")
 
-    print(f"\n=== HOT AND COLD: {team_code} (points + rebounds + assists, last 3 vs last 10) ===")
+    print(f"\n=== HOT AND COLD: {team_code} (last 3 vs last 10 games) ===")
+    print(f"  {'Player':<24}{'Production':>14}{'Minutes':>14}{'Per minute':>12}   Status")
     for _, r in form.sort_values("CHANGE", ascending=False).iterrows():
-        print(f"  {r['PLAYER']:<24}{r['L3_PRA']:>6.1f} vs {r['L10_PRA']:>5.1f}  ({r['CHANGE']*100:+5.0f}%)  {r['STATUS']}")
+        prod = f"{r['L3_PRA']:.1f} ({r['CHANGE']*100:+.0f}%)"
+        mins = f"{r['L3_MIN']:.1f} ({r['MIN_CHANGE']*100:+.0f}%)"
+        rate = f"{r['RATE_CHANGE']*100:+.0f}%"
+        print(f"  {r['PLAYER']:<24}{prod:>14}{mins:>14}{rate:>12}   {r['STATUS']}")
+    print("  Production = points + rebounds + assists. Per minute = production per minute played.")
 
 
 def print_availability(team_code, players):
