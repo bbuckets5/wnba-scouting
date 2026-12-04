@@ -4,7 +4,10 @@ Run from the wnba-scouting folder:
     uv run python scouting.py NY
 """
 import sys
+import unicodedata
+
 import pandas as pd
+import requests
 
 DATA_FILE = "wnba_training_data_bdl.csv"
 SEASON = 2026
@@ -637,6 +640,109 @@ def print_head_to_head(team_code, games, players, summary, vs=H2H_TEAM):
 
     print(f"  Only {len(h2h)} games: useful context, not a prediction.")
 
+
+
+# ============================================================
+# SECTION 8: ROSTER CHECK (ESPN's current roster vs the box scores)
+# ============================================================
+ESPN_BASE = "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba"
+
+
+def normalize_name(name):
+    """Make names comparable across sources: 'Raquel Carrera' == 'raquel carrera',
+    accents removed, periods and apostrophes dropped."""
+    s = unicodedata.normalize("NFKD", str(name)).encode("ascii", "ignore").decode()
+    return " ".join(s.lower().replace(".", "").replace("'", "").split())
+
+
+def fetch_espn_roster(team_code):
+    """Current roster from ESPN as a DataFrame, or None if the team isn't listed.
+    Raises requests errors if ESPN can't be reached."""
+    teams = requests.get(f"{ESPN_BASE}/teams", timeout=15).json()
+    team_list = teams["sports"][0]["leagues"][0]["teams"]
+    ids = {t["team"]["abbreviation"]: t["team"]["id"] for t in team_list}
+    if team_code not in ids:
+        return None
+
+    roster = requests.get(f"{ESPN_BASE}/teams/{ids[team_code]}/roster", timeout=15).json()
+    rows = []
+    for a in roster.get("athletes", []):
+        injuries = a.get("injuries") or []
+        injury = ""
+        if injuries:
+            inj = injuries[0]
+            injury = inj.get("status") or inj.get("type", {}).get("description", "") or "listed"
+        rows.append({
+            "PLAYER": a.get("displayName", "?"),
+            "KEY": normalize_name(a.get("displayName", "")),
+            "POS": a.get("position", {}).get("abbreviation", "?"),
+            "EXPERIENCE": a.get("experience", {}).get("years"),
+            "INJURY": injury,
+        })
+    return pd.DataFrame(rows)
+
+
+def print_roster_check(team_code, players):
+    print(f"\n=== ROSTER CHECK: {team_code} (ESPN's current roster vs {SEASON} box scores) ===")
+    try:
+        roster = fetch_espn_roster(team_code)
+    except requests.RequestException as e:
+        print(f"  Couldn't reach ESPN ({e.__class__.__name__}), so no roster check this run.")
+        return
+    if roster is None:
+        print(f"  {team_code} isn't in ESPN's current team list (for example, a team that relocated),")
+        print("  so there's no current roster to compare against.")
+        return
+
+    missed, team_games = games_missed_by_player(team_code, players)
+    allp = players.copy()
+    allp["KEY"] = allp["PLAYER"].apply(normalize_name)
+    played_here = {normalize_name(n): n for n, m in missed.items() if m["played"]}
+    moved_keys = {normalize_name(n) for n, m in missed.items() if m["new_team"]}
+    roster_keys = set(roster["KEY"])
+
+    print(f"  ESPN lists {len(roster)} players. Played for {team_code} this season: {len(played_here)}.")
+
+    # 1. On the roster, but never played for this team this season
+    new_rows = roster[~roster["KEY"].isin(played_here)]
+    if not new_rows.empty:
+        print("\n  On the roster, but no games for this team in the data:")
+        for _, r in new_rows.iterrows():
+            other = allp[(allp["KEY"] == r["KEY"]) & (allp["MIN"] > 0)]
+            if not other.empty:
+                note = f"played for {other['TEAM'].iloc[-1]} this season (new arrival)"
+            else:
+                exp = r["EXPERIENCE"]
+                exp_txt = f"{exp} yrs WNBA experience" if exp is not None else "experience unknown"
+                note = f"no {SEASON} WNBA games ({exp_txt}): rookie, injured all season, or signed late"
+            print(f"    {r['PLAYER']:<26}{r['POS']:<4}{note}")
+
+    # 2. Played this season, but not on the roster anymore (skip trades: shown in Availability)
+    gone = [name for key, name in played_here.items() if key not in roster_keys and key not in moved_keys]
+    if gone:
+        print("\n  Played this season, but not on the current roster (released or left):")
+        for name in sorted(gone, key=lambda n: missed[n]["last_played"], reverse=True):
+            m = missed[name]
+            print(f"    {name:<26}{len(m['played'])} games, last played {m['last_played'].strftime('%b %d')}")
+
+    # 3. Out lately, but still on the roster -> injury, not a release
+    recent_ids = set(team_games["GAME_ID"].tail(10))
+    still_here = [name for name, m in missed.items()
+                  if m["played"] and not (m["played"] & recent_ids) and not m["new_team"]
+                  and normalize_name(name) in roster_keys]
+    if still_here:
+        print("\n  No game in the last 10, but still on the roster (likely injury, not a release):")
+        for name in still_here:
+            print(f"    {name:<26}last played {missed[name]['last_played'].strftime('%b %d')}")
+
+    # 4. ESPN injury notes
+    hurt = roster[roster["INJURY"] != ""]
+    if not hurt.empty:
+        print("\n  ESPN injury list:")
+        for _, r in hurt.iterrows():
+            print(f"    {r['PLAYER']:<26}{r['INJURY']}")
+
+    print("  ESPN's roster is live, so in the offseason it can change as players sign or leave.")
 
 
 # ============================================================
