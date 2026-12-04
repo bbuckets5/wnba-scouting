@@ -354,6 +354,7 @@ def games_missed_by_player(team_code, players):
         moved_on = allp[(allp["PLAYER"] == name) & (allp["TEAM"] != team_code)
                         & (allp["GAME_DATE"] > last_here)]
         end = last_here if not moved_on.empty else team_last_date
+        new_team = moved_on.sort_values("GAME_DATE")["TEAM"].iloc[0] if not moved_on.empty else None
 
         window = team_games[(team_games["GAME_DATE"] >= start) & (team_games["GAME_DATE"] <= end)]
         on_team = set(window["GAME_ID"])
@@ -364,6 +365,7 @@ def games_missed_by_player(team_code, players):
             "played": played,
             "missed": on_team - played,
             "last_played": last_played,
+            "new_team": new_team,
         }
     return result, team_games
 
@@ -384,6 +386,9 @@ def availability_table(team_code, players, recent_games=10):
             "SAT_OUT": len(m["missed"]),
             "SAT_OUT_RECENT": len(m["missed"] & recent_ids),
             "LAST_PLAYED": m["last_played"],
+            "NEW_TEAM": m["new_team"],
+            # Played at least one of the team's last N games?
+            "ACTIVE": len(m["played"] & recent_ids) > 0,
         })
     if not rows:
         return pd.DataFrame()
@@ -413,17 +418,46 @@ def print_key_players(team_code, players):
 
 
 def print_availability(team_code, players):
+    """Three groups, so long-gone players don't clutter the injury list:
+      1. Active players (played in the last 10) and the games they missed
+      2. Out lately: still with the team in the data, but no game in the last 10
+         (long-term injury, or released; the roster check will tell these apart)
+      3. Moved to another team during the season"""
     a = availability_table(team_code, players)
     print(f"\n=== AVAILABILITY: {team_code} (games missed) ===")
     if a.empty:
         print("  No players missed a game this season.")
         return
-    print(f"  {'Player':<24}{'Played':>8}{'Missed':>8}{'Last 10':>9}{'Last played':>14}")
-    for name, r in a.iterrows():
-        last = r["LAST_PLAYED"].strftime("%b %d") if pd.notna(r["LAST_PLAYED"]) else "never"
-        print(f"  {name:<24}{int(r['GP']):>8}{int(r['SAT_OUT']):>8}{int(r['SAT_OUT_RECENT']):>9}{last:>14}")
+
+    def fmt_date(d):
+        return d.strftime("%b %d") if pd.notna(d) else "never"
+
+    moved = a[a["NEW_TEAM"].notna()]
+    stayed = a[a["NEW_TEAM"].isna()]
+    active = stayed[stayed["ACTIVE"]]
+    out_lately = stayed[~stayed["ACTIVE"]]
+
+    print("  Active players (played in the last 10 games):")
+    if active.empty:
+        print("    None missed a game.")
+    else:
+        print(f"    {'Player':<24}{'Played':>8}{'Missed':>8}{'Last 10':>9}")
+        for name, r in active.iterrows():
+            print(f"    {name:<24}{int(r['GP']):>8}{int(r['SAT_OUT']):>8}{int(r['SAT_OUT_RECENT']):>9}")
+
+    if not out_lately.empty:
+        print("\n  Out lately (no game in the last 10: long-term injury or released):")
+        for name, r in out_lately.sort_values("LAST_PLAYED", ascending=False).iterrows():
+            print(f"    {name:<24} last played {fmt_date(r['LAST_PLAYED'])}  ({int(r['GP'])} games played)")
+
+    if not moved.empty:
+        print("\n  Moved to another team during the season:")
+        for name, r in moved.iterrows():
+            print(f"    {name:<24} last played here {fmt_date(r['LAST_PLAYED'])}, now {r['NEW_TEAM']}"
+                  f"  (missed {int(r['SAT_OUT'])} games while here)")
+
     print("  Missed = team games she didn't play, including games she wasn't listed in the box score.")
-    print("  The data doesn't say why (injury, rest, coach's decision, or released from the team).")
+    print("  The data doesn't say why (injury, rest, or coach's decision).")
 
 
 # ============================================================
