@@ -64,10 +64,10 @@ uv run python sync_wnba_data.py
 - [x] Roster check: flag departures, new arrivals, and rookies with no WNBA data
 - [x] Fix availability undercount (players left off box scores entirely)
 - [ ] Lineup analysis from play-by-play data (paused: ESPN's play-by-play misses some substitutions; tracker in check_lineups.py)
-- [ ] Shot selection from play-by-play data
-- [ ] Player projections using XGBoost models
-- [ ] AI-written scouting summary, grounded only in the report's numbers
-- [ ] Shareable report page and PDF
+- [x] Shot selection from play-by-play data
+- [x] Player projections using XGBoost models
+- [x] AI-written scouting summary, grounded only in the report's numbers
+- [x] Shareable report page and PDF
 
 ## Data note
 
