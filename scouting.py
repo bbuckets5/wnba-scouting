@@ -852,6 +852,51 @@ def print_shot_selection(team_code, games, shots):
 
 
 # ============================================================
+# SECTION 10: PLAYER PROJECTIONS (PropTensor WNBA models)
+# ============================================================
+def print_projections(team_code, opponent, players):
+    import projections as pj   # only loaded when this section runs
+
+    print(f"\n=== PROJECTIONS: {team_code} vs {opponent} (next game) ===")
+    missing = pj.missing_files()
+    if missing:
+        print(f"  Model files not found: {', '.join(missing)}")
+        print("  Copy them from D:\\proptensor\\ml_engine into this folder.")
+        return
+
+    # Who to project: the active regulars from the Key Players section,
+    # minus anyone ESPN lists as Out
+    form = key_players_form(team_code, players)
+    if form.empty:
+        print("  No active regulars to project.")
+        return
+    out_now = set()
+    try:
+        roster = fetch_espn_roster(team_code)
+        if roster is not None:
+            out_now = set(roster[roster["INJURY"].str.lower() == "out"]["PLAYER"])
+    except requests.RequestException:
+        pass
+
+    ctx = pj.load_context()
+    rows = []
+    for name in form["PLAYER"]:
+        if name in out_now:
+            continue
+        p = pj.project_neutral(ctx, name, opponent)
+        if p:
+            rows.append((name, p))
+
+    print(f"  {'Player':<24}{'PTS':>7}{'REB':>7}{'AST':>7}")
+    for name, p in sorted(rows, key=lambda r: r[1]["PTS"], reverse=True):
+        print(f"  {name:<24}{p['PTS']:>7.1f}{p['REB']:>7.1f}{p['AST']:>7.1f}")
+    if out_now:
+        print(f"  Not projected (listed Out by ESPN): {', '.join(sorted(out_now))}")
+    print("  Model: PropTensor WNBA models, built from each player's recent games and the opponent's defense.")
+    print("  Average miss on points: about +/-4.5. Home and away are averaged; assumes 1 day of rest.")
+
+
+# ============================================================
 # RUN
 # ============================================================
 if __name__ == "__main__":
@@ -879,4 +924,5 @@ if __name__ == "__main__":
     print_steps_up(team_code, players)
     print_head_to_head(team_code, games, players, summary, vs=opponent)
     print_shot_selection(team_code, games, load_shots(games))
+    print_projections(team_code, opponent, players)
     print_roster_check(team_code, players)
