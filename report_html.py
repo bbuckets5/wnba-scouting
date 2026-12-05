@@ -17,7 +17,7 @@ import scouting as sc
 PURPLE = "#3b2f8f"
 
 CSS = """
-* { box-sizing: border-box; }
+* { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 body { font-family: "Segoe UI", Arial, sans-serif; color: #1d1d1f; background: #f4f4f7; margin: 0; }
 .page { max-width: 1000px; margin: 0 auto; padding: 32px 28px 60px; }
 header { border-bottom: 3px solid #3b2f8f; padding-bottom: 14px; margin-bottom: 22px; }

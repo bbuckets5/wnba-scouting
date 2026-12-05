@@ -942,17 +942,32 @@ def print_projections(team_code, opponent, players):
 # KEY FACTS (picked by code, so the AI summary only has to write, not analyze)
 # ============================================================
 FACTOR_LABELS = {
-    # column: (label, side of the ball)
-    "EFG": ("shooting (eFG%)", "offense"),
-    "TOV_PCT": ("turnover rate", "offense"),
-    "ORB_PCT": ("offensive rebounding", "offense"),
-    "FT_RATE": ("free throw rate (free throws per shot)", "offense"),
-    "OPP_EFG": ("opponent shooting allowed (eFG%)", "defense"),
-    "OPP_TOV_PCT": ("forcing turnovers", "defense"),
-    "DRB_PCT": ("defensive rebounding", "defense"),
-    "OPP_FT_RATE": ("free throws allowed", "defense"),
-    "THREE_PCT": ("3-point %", "offense"),
-    "FT_PCT": ("free throw %", "offense"),
+    # column: (plain-English label, side of the ball)
+    "EFG": ("shooting efficiency (eFG%, higher is better)", "offense"),
+    "TOV_PCT": ("turnovers: share of their possessions that end in a turnover (lower is better)", "offense"),
+    "ORB_PCT": ("offensive rebounding: share of their own misses they grab back", "offense"),
+    "FT_RATE": ("getting to the free throw line: free throws made per shot", "offense"),
+    "OPP_EFG": ("shooting efficiency they allow (eFG%, lower is better)", "defense"),
+    "OPP_TOV_PCT": ("forcing turnovers: share of opponent possessions that end in a turnover", "defense"),
+    "DRB_PCT": ("defensive rebounding: share of opponents' misses they grab", "defense"),
+    "OPP_FT_RATE": ("free throws they allow: opponent free throws made per shot (lower is better)", "defense"),
+    "THREE_PCT": ("3-point shooting %", "offense"),
+    "FT_PCT": ("free throw shooting %", "offense"),
+}
+
+
+# What each weakness means for the other team (so the AI doesn't have to guess the tactic)
+WEAKNESS_MEANING = {
+    "EFG": "{opp} can sit back and make them prove they can shoot.",
+    "TOV_PCT": "{opp} should pressure the ball: they already turn it over a lot.",
+    "ORB_PCT": "{opp} can send fewer players to the offensive glass and get back on defense.",
+    "FT_RATE": "{opp} can defend aggressively without much risk of fouling them to the line.",
+    "OPP_EFG": "{opp} should take its normal good shots: this defense allows efficient shooting.",
+    "OPP_TOV_PCT": "{opp} can play its offense with less risk: this defense rarely creates turnovers.",
+    "DRB_PCT": "{opp} should crash the offensive glass: they give up second chances.",
+    "OPP_FT_RATE": "{opp} should attack the rim to draw fouls: they send opponents to the line a lot.",
+    "THREE_PCT": "{opp} can sag off and give up threes: they don't make many.",
+    "FT_PCT": "{opp} can foul late in games: they miss free throws.",
 }
 
 
@@ -973,7 +988,7 @@ def build_key_facts(team_code, opponent, games, players, summary, factors, shots
             facts.append(f"STRENGTH ({team_code} {side}): {label} {value}, rank {rank} of {n}.")
         elif rank >= n - 2:
             facts.append(f"WEAKNESS ({team_code} {side}): {label} {value}, rank {rank} of {n}. "
-                         f"{opponent} can exploit this.")
+                         f"What it means: {WEAKNESS_MEANING[col].format(opp=opponent)}")
 
     # Shot zones: where opponents shoot best against them, and their own biggest habit
     if shots is not None:
@@ -982,7 +997,8 @@ def build_key_facts(team_code, opponent, games, players, summary, factors, shots
         d["GAP"] = d["FG_PCT"] - league["FG_PCT"]
         worst = d["GAP"].idxmax()
         facts.append(f"WEAKNESS ({team_code} defense): opponents shoot {d.loc[worst, 'FG_PCT']*100:.1f}% "
-                     f"from {worst} vs league {league.loc[worst, 'FG_PCT']*100:.1f}%. {opponent} can exploit this.")
+                     f"from {worst} vs league {league.loc[worst, 'FG_PCT']*100:.1f}% (higher than the league is bad for {team_code}). "
+                     f"What it means: {opponent} should look for shots from {worst}.")
         off, _ = zone_table(shots, "TEAM")
         o = off[off["TEAM"] == team_code].set_index("ZONE")
         o["GAP"] = o["SHARE"] - league["SHARE"]

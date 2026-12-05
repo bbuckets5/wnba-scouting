@@ -36,7 +36,8 @@ RULES:
 FORMAT:
 - One sentence: who this team is (record and net rating rank).
 - 4 to 5 bullets, each starting with a label and a colon: Strengths, Weaknesses, Style, Players to watch, Availability.
-- Last line starting with "Game plan:" with 2 specific actions, each tied to a WEAKNESS or STRENGTH fact."""
+- Last line starting with "Game plan:" with 2 specific actions. Each action must come from the
+  "What it means" part of a WEAKNESS fact. Do not invent other tactics."""
 
 
 def numbers_in(text):
