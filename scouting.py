@@ -9,6 +9,7 @@ Run from the wnba-scouting folder:
 import os
 import sys
 import unicodedata
+from functools import lru_cache
 
 import pandas as pd
 import requests
@@ -659,6 +660,7 @@ def normalize_name(name):
     return " ".join(s.lower().replace(".", "").replace("'", "").split())
 
 
+@lru_cache(maxsize=None)   # fetch each team's roster once per run
 def fetch_espn_roster(team_code):
     """Current roster from ESPN as a DataFrame, or None if the team isn't listed.
     Raises requests errors if ESPN can't be reached."""
@@ -686,17 +688,15 @@ def fetch_espn_roster(team_code):
     return pd.DataFrame(rows)
 
 
-def print_roster_check(team_code, players):
-    print(f"\n=== ROSTER CHECK: {team_code} (ESPN's current roster vs {SEASON} box scores) ===")
+def roster_check_data(team_code, players):
+    """Compare ESPN's current roster with the box scores. Returns a dict for printing or the report page."""
     try:
         roster = fetch_espn_roster(team_code)
     except requests.RequestException as e:
-        print(f"  Couldn't reach ESPN ({e.__class__.__name__}), so no roster check this run.")
-        return
+        return {"error": f"Couldn't reach ESPN ({e.__class__.__name__}), so no roster check this run."}
     if roster is None:
-        print(f"  {team_code} isn't in ESPN's current team list (for example, a team that relocated),")
-        print("  so there's no current roster to compare against.")
-        return
+        return {"error": f"{team_code} isn't in ESPN's current team list (for example, a team that relocated), "
+                         "so there's no current roster to compare against."}
 
     missed, team_games = games_missed_by_player(team_code, players)
     allp = players.copy()
@@ -705,47 +705,58 @@ def print_roster_check(team_code, players):
     moved_keys = {normalize_name(n) for n, m in missed.items() if m["new_team"]}
     roster_keys = set(roster["KEY"])
 
-    print(f"  ESPN lists {len(roster)} players. Played for {team_code} this season: {len(played_here)}.")
-
     # 1. On the roster, but never played for this team this season
-    new_rows = roster[~roster["KEY"].isin(played_here)]
-    if not new_rows.empty:
-        print("\n  On the roster, but no games for this team in the data:")
-        for _, r in new_rows.iterrows():
-            other = allp[(allp["KEY"] == r["KEY"]) & (allp["MIN"] > 0)]
-            if not other.empty:
-                note = f"played for {other['TEAM'].iloc[-1]} this season (new arrival)"
-            else:
-                exp = r["EXPERIENCE"]
-                exp_txt = f"{exp} yrs WNBA experience" if exp is not None else "experience unknown"
-                note = f"no {SEASON} WNBA games ({exp_txt}): rookie, injured all season, or signed late"
-            print(f"    {r['PLAYER']:<26}{r['POS']:<4}{note}")
+    new_rows = []
+    for _, r in roster[~roster["KEY"].isin(played_here)].iterrows():
+        other = allp[(allp["KEY"] == r["KEY"]) & (allp["MIN"] > 0)]
+        if not other.empty:
+            note = f"played for {other['TEAM'].iloc[-1]} this season (new arrival)"
+        else:
+            exp = r["EXPERIENCE"]
+            exp_txt = f"{exp} yrs WNBA experience" if exp is not None else "experience unknown"
+            note = f"no {SEASON} WNBA games ({exp_txt}): rookie, injured all season, or signed late"
+        new_rows.append((r["PLAYER"], r["POS"], note))
 
-    # 2. Played this season, but not on the roster anymore (skip trades: shown in Availability)
+    # 2. Played this season, but not on the roster anymore (trades are shown in Availability)
     gone = [name for key, name in played_here.items() if key not in roster_keys and key not in moved_keys]
-    if gone:
-        print("\n  Played this season, but not on the current roster (released or left):")
-        for name in sorted(gone, key=lambda n: missed[n]["last_played"], reverse=True):
-            m = missed[name]
-            print(f"    {name:<26}{len(m['played'])} games, last played {m['last_played'].strftime('%b %d')}")
+    gone = [(n, len(missed[n]["played"]), missed[n]["last_played"])
+            for n in sorted(gone, key=lambda n: missed[n]["last_played"], reverse=True)]
 
     # 3. Out lately, but still on the roster -> injury, not a release
     recent_ids = set(team_games["GAME_ID"].tail(10))
-    still_here = [name for name, m in missed.items()
+    still_here = [(name, m["last_played"]) for name, m in missed.items()
                   if m["played"] and not (m["played"] & recent_ids) and not m["new_team"]
                   and normalize_name(name) in roster_keys]
-    if still_here:
-        print("\n  No game in the last 10, but still on the roster (likely injury, not a release):")
-        for name in still_here:
-            print(f"    {name:<26}last played {missed[name]['last_played'].strftime('%b %d')}")
 
     # 4. ESPN injury notes
-    hurt = roster[roster["INJURY"] != ""]
-    if not hurt.empty:
-        print("\n  ESPN injury list:")
-        for _, r in hurt.iterrows():
-            print(f"    {r['PLAYER']:<26}{r['INJURY']}")
+    hurt = [(r["PLAYER"], r["INJURY"]) for _, r in roster[roster["INJURY"] != ""].iterrows()]
+    return {"error": None, "n_roster": len(roster), "n_played": len(played_here),
+            "new": new_rows, "gone": gone, "still_here": still_here, "hurt": hurt}
 
+
+def print_roster_check(team_code, players):
+    print(f"\n=== ROSTER CHECK: {team_code} (ESPN's current roster vs {SEASON} box scores) ===")
+    d = roster_check_data(team_code, players)
+    if d["error"]:
+        print(f"  {d['error']}")
+        return
+    print(f"  ESPN lists {d['n_roster']} players. Played for {team_code} this season: {d['n_played']}.")
+    if d["new"]:
+        print("\n  On the roster, but no games for this team in the data:")
+        for name, pos, note in d["new"]:
+            print(f"    {name:<26}{pos:<4}{note}")
+    if d["gone"]:
+        print("\n  Played this season, but not on the current roster (released or left):")
+        for name, gp, last in d["gone"]:
+            print(f"    {name:<26}{gp} games, last played {last.strftime('%b %d')}")
+    if d["still_here"]:
+        print("\n  No game in the last 10, but still on the roster (likely injury, not a release):")
+        for name, last in d["still_here"]:
+            print(f"    {name:<26}last played {last.strftime('%b %d')}")
+    if d["hurt"]:
+        print("\n  ESPN injury list:")
+        for name, inj in d["hurt"]:
+            print(f"    {name:<26}{inj}")
     print("  ESPN's roster is live, so in the offseason it can change as players sign or leave.")
 
 
@@ -774,7 +785,17 @@ def shot_zone(row):
     return "Mid-range"
 
 
+_SHOTS_CACHE = {}
+
+
 def load_shots(games):
+    key = len(games)
+    if key not in _SHOTS_CACHE:
+        _SHOTS_CACHE[key] = _load_shots(games)
+    return _SHOTS_CACHE[key]
+
+
+def _load_shots(games):
     """Every field goal attempt in the season's games (no free throws), with team,
     opponent, zone and points. Returns None if the play-by-play hasn't been synced."""
     if not (os.path.exists(PBP_FILE) and os.path.exists(PBP_PLAYERS_FILE)):
@@ -856,22 +877,25 @@ def print_shot_selection(team_code, games, shots):
 # ============================================================
 # SECTION 10: PLAYER PROJECTIONS (PropTensor WNBA models)
 # ============================================================
-def print_projections(team_code, opponent, players):
-    import projections as pj   # only loaded when this section runs
+_PROJECTION_CACHE = {}
 
-    print(f"\n=== PROJECTIONS: {team_code} vs {opponent} (next game) ===")
+
+def projections_data(team_code, opponent, players):
+    """Projected PTS/REB/AST for the active regulars. Returns (rows, out_now, error)."""
+    key = (team_code, opponent)
+    if key in _PROJECTION_CACHE:
+        return _PROJECTION_CACHE[key]
+    import projections as pj   # only loaded when needed
+
     missing = pj.missing_files()
     if missing:
-        print(f"  Model files not found: {', '.join(missing)}")
-        print("  Copy them from D:\\proptensor\\ml_engine into this folder.")
-        return
+        result = ([], set(), f"Model files not found: {', '.join(missing)}. "
+                             "Copy them from D:\\proptensor\\ml_engine into this folder.")
+        _PROJECTION_CACHE[key] = result
+        return result
 
-    # Who to project: the active regulars from the Key Players section,
-    # minus anyone ESPN lists as Out
+    # Who to project: the active regulars from Key Players, minus anyone ESPN lists as Out
     form = key_players_form(team_code, players)
-    if form.empty:
-        print("  No active regulars to project.")
-        return
     out_now = set()
     try:
         roster = fetch_espn_roster(team_code)
@@ -880,17 +904,33 @@ def print_projections(team_code, opponent, players):
     except requests.RequestException:
         pass
 
-    ctx = pj.load_context()
     rows = []
-    for name in form["PLAYER"]:
-        if name in out_now:
-            continue
-        p = pj.project_neutral(ctx, name, opponent)
-        if p:
-            rows.append((name, p))
+    if not form.empty:
+        ctx = pj.load_context()
+        for name in form["PLAYER"]:
+            if name in out_now:
+                continue
+            p = pj.project_neutral(ctx, name, opponent)
+            if p:
+                rows.append((name, p))
+    rows.sort(key=lambda r: r[1]["PTS"], reverse=True)
+    result = (rows, out_now, None if rows else "No active regulars to project.")
+    _PROJECTION_CACHE[key] = result
+    return result
 
+
+PROJECTION_NOTE = ("Model: PropTensor WNBA models, built from each player's recent games and the opponent's defense. "
+                   "Average miss on points: about +/-4.5. Home and away are averaged; assumes 1 day of rest.")
+
+
+def print_projections(team_code, opponent, players):
+    print(f"\n=== PROJECTIONS: {team_code} vs {opponent} (next game) ===")
+    rows, out_now, error = projections_data(team_code, opponent, players)
+    if error:
+        print(f"  {error}")
+        return
     print(f"  {'Player':<24}{'PTS':>7}{'REB':>7}{'AST':>7}")
-    for name, p in sorted(rows, key=lambda r: r[1]["PTS"], reverse=True):
+    for name, p in rows:
         print(f"  {name:<24}{p['PTS']:>7.1f}{p['REB']:>7.1f}{p['AST']:>7.1f}")
     if out_now:
         print(f"  Not projected (listed Out by ESPN): {', '.join(sorted(out_now))}")
@@ -1047,6 +1087,8 @@ if __name__ == "__main__":
 
     # Shareable page (open it in a browser; Ctrl+P -> Save as PDF)
     if "--html" in sys.argv:
-        from report_html import build_report_page
-        path = build_report_page(team_code, opponent, SEASON, "\n".join(summary_lines), report_text)
+        import report_html
+        report_html.sc = sys.modules[__name__]   # reuse this run's data and caches
+        path = report_html.build_report_page(team_code, opponent, "\n".join(summary_lines),
+                                 games, players, summary, factors, load_shots(games))
         print(f"\nReport page saved: {path}  (open it in Chrome or Edge; Ctrl+P -> Save as PDF)")
