@@ -3,6 +3,7 @@ WNBA Scouting Report — team analysis from box score data
 Run from the wnba-scouting folder:
     uv run python scouting.py NY          (scout NY, report prepared for ATL)
     uv run python scouting.py NY LV       (scout NY, report prepared for LV)
+    uv run python scouting.py NY --no-ai  (skip the AI summary)
 """
 import os
 import sys
@@ -897,11 +898,92 @@ def print_projections(team_code, opponent, players):
 
 
 # ============================================================
+# KEY FACTS (picked by code, so the AI summary only has to write, not analyze)
+# ============================================================
+FACTOR_LABELS = {
+    # column: (label, side of the ball)
+    "EFG": ("shooting (eFG%)", "offense"),
+    "TOV_PCT": ("turnover rate", "offense"),
+    "ORB_PCT": ("offensive rebounding", "offense"),
+    "FT_RATE": ("free throw rate (free throws per shot)", "offense"),
+    "OPP_EFG": ("opponent shooting allowed (eFG%)", "defense"),
+    "OPP_TOV_PCT": ("forcing turnovers", "defense"),
+    "DRB_PCT": ("defensive rebounding", "defense"),
+    "OPP_FT_RATE": ("free throws allowed", "defense"),
+    "THREE_PCT": ("3-point %", "offense"),
+    "FT_PCT": ("free throw %", "offense"),
+}
+
+
+def build_key_facts(team_code, opponent, games, players, summary, factors, shots):
+    """A short list of clearly labeled facts: what stands out about this team."""
+    facts = []
+    s = summary.loc[team_code]
+    n = len(summary)
+    facts.append(f"{team_code} record: {int(s['W'])}-{int(s['L'])}. Net rating {s['NET_RTG']:.1f}, "
+                 f"rank {int(s['NET_RANK'])} of {n}.")
+
+    # Four factors and shooting: top 3 = strength, bottom 3 = weakness
+    f = factors.loc[team_code]
+    for col, (label, side) in FACTOR_LABELS.items():
+        rank = int(f[f"{col}_RANK"])
+        value = f"{f[col]*100:.1f}%"
+        if rank <= 3:
+            facts.append(f"STRENGTH ({team_code} {side}): {label} {value}, rank {rank} of {n}.")
+        elif rank >= n - 2:
+            facts.append(f"WEAKNESS ({team_code} {side}): {label} {value}, rank {rank} of {n}. "
+                         f"{opponent} can exploit this.")
+
+    # Shot zones: where opponents shoot best against them, and their own biggest habit
+    if shots is not None:
+        dfn, league = zone_table(shots, "OPP")
+        d = dfn[dfn["OPP"] == team_code].set_index("ZONE")
+        d["GAP"] = d["FG_PCT"] - league["FG_PCT"]
+        worst = d["GAP"].idxmax()
+        facts.append(f"WEAKNESS ({team_code} defense): opponents shoot {d.loc[worst, 'FG_PCT']*100:.1f}% "
+                     f"from {worst} vs league {league.loc[worst, 'FG_PCT']*100:.1f}%. {opponent} can exploit this.")
+        off, _ = zone_table(shots, "TEAM")
+        o = off[off["TEAM"] == team_code].set_index("ZONE")
+        o["GAP"] = o["SHARE"] - league["SHARE"]
+        most, least = o["GAP"].idxmax(), o["GAP"].idxmin()
+        facts.append(f"STYLE ({team_code} offense): takes {o.loc[most, 'SHARE']*100:.1f}% of shots from {most} "
+                     f"(league {league.loc[most, 'SHARE']*100:.1f}%) and {o.loc[least, 'SHARE']*100:.1f}% from {least} "
+                     f"(league {league.loc[least, 'SHARE']*100:.1f}%).")
+
+    # Hot and cold players (last 3 games vs last 10)
+    form = key_players_form(team_code, players)
+    for _, r in form.iterrows():
+        if "Hot" in r["STATUS"] or "Cold" in r["STATUS"]:
+            word = "HOT" if "Hot" in r["STATUS"] else "COLD"
+            facts.append(f"{word}: {r['PLAYER']}, points + rebounds + assists {r['CHANGE']*100:+.0f}% "
+                         f"in her last 3 games vs her last 10. Season scoring {r['SEASON_PPG']:.1f} points a game.")
+
+    # Who is out right now
+    try:
+        roster = fetch_espn_roster(team_code)
+        if roster is not None:
+            out = roster[roster["INJURY"].str.lower() == "out"]["PLAYER"].tolist()
+            if out:
+                facts.append(f"OUT (ESPN injury list): {', '.join(out)}.")
+    except requests.RequestException:
+        pass
+
+    # Head-to-head (small sample)
+    h2h = games[(games["TEAM"] == team_code) & (games["OPP_TEAM"] == opponent)]
+    if len(h2h):
+        w = int(h2h["WIN"].sum())
+        facts.append(f"HEAD-TO-HEAD vs {opponent}: {team_code} went {w}-{len(h2h) - w} "
+                     f"(only {len(h2h)} games, context only).")
+    return facts
+
+
+# ============================================================
 # RUN
 # ============================================================
 if __name__ == "__main__":
-    team_code = (sys.argv[1] if len(sys.argv) > 1 else "NY").upper()
-    opponent = (sys.argv[2] if len(sys.argv) > 2 else H2H_TEAM).upper()   # the team the report is for
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    team_code = (args[0] if len(args) > 0 else "NY").upper()
+    opponent = (args[1] if len(args) > 1 else H2H_TEAM).upper()   # the team the report is for
 
     players = add_starter_flags(load_player_games())
     games = build_team_games(players)
@@ -914,15 +996,43 @@ if __name__ == "__main__":
         print(f"Unknown team '{opponent}'. Teams: {', '.join(sorted(summary.index))}")
         sys.exit(1)
 
-    print_snapshot(team_snapshot(team_code, games, summary))
-    factors = four_factors_table(games)
-    print_four_factors(team_code, factors)
-    print_rotation(team_code, players)
-    print_key_players(team_code, players)
-    print_availability(team_code, players)
-    print_defense_by_position(team_code, players, games)
-    print_steps_up(team_code, players)
-    print_head_to_head(team_code, games, players, summary, vs=opponent)
-    print_shot_selection(team_code, games, load_shots(games))
-    print_projections(team_code, opponent, players)
-    print_roster_check(team_code, players)
+    # Build the whole report into a buffer first, so the AI summary can read it
+    import io
+    from contextlib import redirect_stdout
+    buffer = io.StringIO()
+    with redirect_stdout(buffer):
+        print_snapshot(team_snapshot(team_code, games, summary))
+        factors = four_factors_table(games)
+        print_four_factors(team_code, factors)
+        print_rotation(team_code, players)
+        print_key_players(team_code, players)
+        print_availability(team_code, players)
+        print_defense_by_position(team_code, players, games)
+        print_steps_up(team_code, players)
+        print_head_to_head(team_code, games, players, summary, vs=opponent)
+        print_shot_selection(team_code, games, load_shots(games))
+        print_projections(team_code, opponent, players)
+        print_roster_check(team_code, players)
+    report_text = buffer.getvalue()
+
+    # Summary on top: key facts picked by code, written up by AI unless --no-ai
+    facts = build_key_facts(team_code, opponent, games, players, summary, factors, load_shots(games))
+    print(f"\n=== SUMMARY: {team_code} (prepared for {opponent}) ===")
+    text, extra = None, None
+    if "--no-ai" not in sys.argv:
+        from summary import write_summary
+        text, extra = write_summary(facts, report_text, team_code, opponent)
+    if text is None:
+        # No AI: show the key facts as they are (free, and exactly what the code found)
+        for f in facts:
+            print(f"  - {f}")
+        if extra:
+            print(f"  ({extra})")
+    else:
+        print(text)
+        if extra:
+            print(f"\n  Check: these numbers in the summary aren't in the key facts: {', '.join(extra)}")
+        else:
+            print("\n  Check: every number in this summary matches the key facts.")
+        print("  Written by AI from key facts picked by code.")
+    print(report_text, end="")
