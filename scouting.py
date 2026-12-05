@@ -1,7 +1,8 @@
 """
 WNBA Scouting Report — team analysis from box score data
 Run from the wnba-scouting folder:
-    uv run python scouting.py NY
+    uv run python scouting.py NY          (scout NY, report prepared for ATL)
+    uv run python scouting.py NY LV       (scout NY, report prepared for LV)
 """
 import os
 import sys
@@ -588,9 +589,9 @@ def print_steps_up(team_code, players):
 
 
 # ============================================================
-# SECTION 7: HEAD-TO-HEAD VS THE DREAM
+# SECTION 7: HEAD-TO-HEAD VS THE TEAM THE REPORT IS FOR
 # ============================================================
-H2H_TEAM = "ATL"   # the team the report is prepared for
+H2H_TEAM = "ATL"   # default team the report is prepared for (change with a 2nd argument)
 
 
 def print_head_to_head(team_code, games, players, summary, vs=H2H_TEAM):
@@ -855,6 +856,7 @@ def print_shot_selection(team_code, games, shots):
 # ============================================================
 if __name__ == "__main__":
     team_code = (sys.argv[1] if len(sys.argv) > 1 else "NY").upper()
+    opponent = (sys.argv[2] if len(sys.argv) > 2 else H2H_TEAM).upper()   # the team the report is for
 
     players = add_starter_flags(load_player_games())
     games = build_team_games(players)
@@ -862,6 +864,9 @@ if __name__ == "__main__":
 
     if team_code not in summary.index:
         print(f"Unknown team '{team_code}'. Teams: {', '.join(sorted(summary.index))}")
+        sys.exit(1)
+    if opponent not in summary.index:
+        print(f"Unknown team '{opponent}'. Teams: {', '.join(sorted(summary.index))}")
         sys.exit(1)
 
     print_snapshot(team_snapshot(team_code, games, summary))
@@ -872,6 +877,6 @@ if __name__ == "__main__":
     print_availability(team_code, players)
     print_defense_by_position(team_code, players, games)
     print_steps_up(team_code, players)
-    print_head_to_head(team_code, games, players, summary)
+    print_head_to_head(team_code, games, players, summary, vs=opponent)
     print_shot_selection(team_code, games, load_shots(games))
     print_roster_check(team_code, players)

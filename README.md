@@ -63,7 +63,7 @@ uv run python sync_wnba_data.py
 - [x] Head-to-head results vs the Atlanta Dream
 - [x] Roster check: flag departures, new arrivals, and rookies with no WNBA data
 - [x] Fix availability undercount (players left off box scores entirely)
-- [ ] Lineup analysis from play-by-play data
+- [ ] Lineup analysis from play-by-play data (paused: ESPN's play-by-play misses some substitutions; tracker in check_lineups.py)
 - [ ] Shot selection from play-by-play data
 - [ ] Player projections using XGBoost models
 - [ ] AI-written scouting summary, grounded only in the report's numbers
