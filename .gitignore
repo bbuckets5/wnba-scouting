@@ -15,3 +15,5 @@ wheels/
 *.json
 
 .env
+
+reports/

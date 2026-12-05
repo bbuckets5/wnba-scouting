@@ -4,6 +4,7 @@ Run from the wnba-scouting folder:
     uv run python scouting.py NY          (scout NY, report prepared for ATL)
     uv run python scouting.py NY LV       (scout NY, report prepared for LV)
     uv run python scouting.py NY --no-ai  (skip the AI summary)
+    uv run python scouting.py NY ATL --html  (also save a report page you can turn into a PDF)
 """
 import os
 import sys
@@ -1019,6 +1020,7 @@ if __name__ == "__main__":
     facts = build_key_facts(team_code, opponent, games, players, summary, factors, load_shots(games))
     print(f"\n=== SUMMARY: {team_code} (prepared for {opponent}) ===")
     text, extra = None, None
+    summary_lines = []   # what the summary says, saved for the report page
     if "--no-ai" not in sys.argv:
         from summary import write_summary
         text, extra = write_summary(facts, report_text, team_code, opponent)
@@ -1026,8 +1028,10 @@ if __name__ == "__main__":
         # No AI: show the key facts as they are (free, and exactly what the code found)
         for f in facts:
             print(f"  - {f}")
+            summary_lines.append(f"- {f}")
         if extra:
             print(f"  ({extra})")
+            summary_lines.append(f"({extra})")
     else:
         print(text)
         if extra:
@@ -1035,4 +1039,14 @@ if __name__ == "__main__":
         else:
             print("\n  Check: every number in this summary matches the key facts.")
         print("  Written by AI from key facts picked by code.")
+        summary_lines.append(text)
+        summary_lines.append("Check: every number matches the key facts picked by code." if not extra
+                             else f"Check: these numbers aren't in the key facts: {', '.join(extra)}")
+        summary_lines.append("Written by AI from key facts picked by code.")
     print(report_text, end="")
+
+    # Shareable page (open it in a browser; Ctrl+P -> Save as PDF)
+    if "--html" in sys.argv:
+        from report_html import build_report_page
+        path = build_report_page(team_code, opponent, SEASON, "\n".join(summary_lines), report_text)
+        print(f"\nReport page saved: {path}  (open it in Chrome or Edge; Ctrl+P -> Save as PDF)")
