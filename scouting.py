@@ -3,6 +3,7 @@ WNBA Scouting Report — team analysis from box score data
 Run from the wnba-scouting folder:
     uv run python scouting.py NY
 """
+import os
 import sys
 import unicodedata
 
@@ -746,6 +747,110 @@ def print_roster_check(team_code, players):
 
 
 # ============================================================
+# SECTION 9: SHOT SELECTION (from play-by-play shot locations)
+# ============================================================
+PBP_FILE = f"pbp_{SEASON}.csv"
+PBP_PLAYERS_FILE = f"pbp_players_{SEASON}.csv"
+
+# ESPN shot coordinates are in feet: x runs across the court (0-50),
+# y is the distance out from the basket line. Found with explore_shots.py:
+# the basket sits at about x=25, y=0.5 (matches the text distances within 0.4 ft).
+BASKET_X, BASKET_Y = 25.0, 0.5
+CORNER_Y_MAX = 9      # threes taken this close to the baseline count as corner threes
+ZONES = ["At the rim", "Paint (non-rim)", "Mid-range", "Corner 3", "Above-the-break 3"]
+
+
+def shot_zone(row):
+    if row["IS_THREE"]:
+        return "Corner 3" if row["Y"] <= CORNER_Y_MAX else "Above-the-break 3"
+    d = row["FEET"]
+    if d < 4:
+        return "At the rim"
+    if d < 14:
+        return "Paint (non-rim)"
+    return "Mid-range"
+
+
+def load_shots(games):
+    """Every field goal attempt in the season's games (no free throws), with team,
+    opponent, zone and points. Returns None if the play-by-play hasn't been synced."""
+    if not (os.path.exists(PBP_FILE) and os.path.exists(PBP_PLAYERS_FILE)):
+        return None
+    game_ids = set(games["GAME_ID"].astype(str))
+    pbp = pd.read_csv(PBP_FILE, dtype={"GAME_ID": str, "TEAM_ID": str, "P1_ID": str}, low_memory=False)
+    pbp = pbp[pbp["GAME_ID"].isin(game_ids)]
+    shots = pbp[(pbp["SHOOTING"].astype(str) == "True")
+                & (~pbp["TYPE"].str.contains("Free Throw", na=False))].copy()
+
+    # Team codes: ESPN team id -> code, and each team's opponent in that game
+    rost = pd.read_csv(PBP_PLAYERS_FILE, dtype=str)[["GAME_ID", "TEAM_ID", "TEAM"]].drop_duplicates()
+    id_to_team = rost.drop_duplicates("TEAM_ID").set_index("TEAM_ID")["TEAM"]
+    shots["TEAM"] = shots["TEAM_ID"].map(id_to_team)
+    pairs = rost[["GAME_ID", "TEAM"]].drop_duplicates()
+    pairs = pairs.merge(pairs, on="GAME_ID", suffixes=("", "_OPP"))
+    pairs = pairs[pairs["TEAM"] != pairs["TEAM_OPP"]].rename(columns={"TEAM_OPP": "OPP"})
+    shots = shots.merge(pairs, on=["GAME_ID", "TEAM"], how="inner")
+
+    # Distance: the text's distance when it has one, otherwise from the coordinates
+    text_feet = shots["TEXT"].str.extract(r"(\d+)-foot", expand=False).astype(float)
+    coord_feet = ((shots["X"] - BASKET_X) ** 2 + (shots["Y"] - BASKET_Y) ** 2) ** 0.5
+    shots["FEET"] = text_feet.fillna(coord_feet)
+    shots["IS_THREE"] = shots["TEXT"].str.contains("three point", case=False, na=False)
+    shots["MADE"] = shots["SCORING"].astype(str) == "True"
+    shots["PTS"] = shots["MADE"] * (2 + shots["IS_THREE"].astype(int))
+    shots["ZONE"] = shots.apply(shot_zone, axis=1)
+    return shots
+
+
+def zone_table(shots, side):
+    """Shot profile by zone for every team. side = 'TEAM' (their shots) or 'OPP' (shots against them)."""
+    g = shots.groupby([side, "ZONE"]).agg(FGA=("MADE", "size"), FGM=("MADE", "sum"), PTS=("PTS", "sum"))
+    g = g.reset_index()
+    g["SHARE"] = g["FGA"] / g.groupby(side)["FGA"].transform("sum")
+    g["FG_PCT"] = g["FGM"] / g["FGA"]
+    g["PPS"] = g["PTS"] / g["FGA"]
+    league = shots.groupby("ZONE").agg(FGA=("MADE", "size"), FGM=("MADE", "sum"), PTS=("PTS", "sum"))
+    league["SHARE"] = league["FGA"] / league["FGA"].sum()
+    league["FG_PCT"] = league["FGM"] / league["FGA"]
+    league["PPS"] = league["PTS"] / league["FGA"]
+    return g, league
+
+
+def print_zone_block(title, team_code, table, league, side):
+    t = table[table[side] == team_code].set_index("ZONE")
+    print(f"  {title}")
+    print(f"    {'Zone':<20}{'Share':>8}{'League':>8}{'FG%':>8}{'League':>8}{'Pts/shot':>10}")
+    for z in ZONES:
+        if z not in t.index:
+            continue
+        r, lg = t.loc[z], league.loc[z]
+        print(f"    {z:<20}{r['SHARE']*100:>7.1f}%{lg['SHARE']*100:>7.1f}%{r['FG_PCT']*100:>7.1f}%"
+              f"{lg['FG_PCT']*100:>7.1f}%{r['PPS']:>10.2f}")
+
+
+def print_shot_selection(team_code, games, shots):
+    print(f"\n=== SHOT SELECTION: {team_code} (where shots come from, free throws not included) ===")
+    if shots is None:
+        print("  No play-by-play data found. Run sync_pbp.py first.")
+        return
+
+    # Data check: do play-by-play shots match the box score's field goal attempts?
+    team_games = games[games["TEAM"] == team_code]
+    pbp_fga = (shots["TEAM"] == team_code).sum()
+    box_fga = int(team_games[team_games["GAME_ID"].astype(str).isin(set(shots["GAME_ID"]))]["FGA"].sum())
+    covered = shots[shots["TEAM"] == team_code]["GAME_ID"].nunique()
+    print(f"  Based on {covered} of {len(team_games)} games with play-by-play. "
+          f"Shots found: {pbp_fga:,} vs {box_fga:,} in the box scores.")
+
+    off, league = zone_table(shots, "TEAM")
+    dfn, _ = zone_table(shots, "OPP")
+    print_zone_block("Offense (their shots):", team_code, off, league, "TEAM")
+    print_zone_block("Defense (opponents' shots against them):", team_code, dfn, league, "OPP")
+    print("  Share = percent of all their shots from that zone. Pts/shot = points per shot from that zone.")
+    print("  Rim = under 4 ft. Paint = 4-14 ft. Mid-range = longer twos. Corner 3 is approximate.")
+
+
+# ============================================================
 # RUN
 # ============================================================
 if __name__ == "__main__":
@@ -768,4 +873,5 @@ if __name__ == "__main__":
     print_defense_by_position(team_code, players, games)
     print_steps_up(team_code, players)
     print_head_to_head(team_code, games, players, summary)
+    print_shot_selection(team_code, games, load_shots(games))
     print_roster_check(team_code, players)
